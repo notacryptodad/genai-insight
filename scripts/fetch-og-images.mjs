@@ -1,19 +1,42 @@
-import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, writeFile, mkdir, copyFile, access } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { existsSync } from 'node:fs';
 
 const NOTES_DIR = join(import.meta.dirname, '..', 'src', 'content', 'notes');
 const CACHE_FILE = join(import.meta.dirname, '..', 'src', 'data', 'og-cache.json');
-const CONCURRENCY = 5;
+// Cloudflare Pages persists /opt/buildhome/.cache between builds
+const CF_CACHE_FILE = '/opt/buildhome/.cache/genai-insight/og-cache.json';
+const CONCURRENCY = 10;
 const TIMEOUT = 8000;
 const FORCE = process.argv.includes('--force');
 
 const UA = 'Mozilla/5.0 (compatible; GenAIInsightBot/1.0; +https://genai-insight.pages.dev)';
 
 async function loadCache() {
+  // Try Cloudflare persistent cache first (most complete), then git baseline
+  for (const path of [CF_CACHE_FILE, CACHE_FILE]) {
+    try {
+      const data = JSON.parse(await readFile(path, 'utf-8'));
+      const count = Object.keys(data).length;
+      if (count > 0) {
+        console.log(`Loaded cache from ${path} (${count} entries)`);
+        return data;
+      }
+    } catch {}
+  }
+  console.log('No existing cache found, starting fresh');
+  return {};
+}
+
+async function saveCache(cache) {
+  // Save to both locations: src/data for the build, CF cache for persistence
+  await writeFile(CACHE_FILE, JSON.stringify(cache, null, 2));
   try {
-    return JSON.parse(await readFile(CACHE_FILE, 'utf-8'));
-  } catch {
-    return {};
+    await mkdir(dirname(CF_CACHE_FILE), { recursive: true });
+    await writeFile(CF_CACHE_FILE, JSON.stringify(cache, null, 2));
+    console.log(`Cache saved to ${CF_CACHE_FILE} for next build`);
+  } catch (e) {
+    // Not on Cloudflare, skip
   }
 }
 
@@ -104,7 +127,7 @@ async function main() {
 
   if (toFetch.length > 0) {
     await processInBatches(toFetch, cache);
-    await writeFile(CACHE_FILE, JSON.stringify(cache, null, 2));
+    await saveCache(cache);
   }
 
   const withImages = Object.values(cache).filter(v => v !== null).length;
